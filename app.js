@@ -267,23 +267,54 @@
     var body = sessionBody(s);
     var foot = null;
     if (S.admin) {
-      var per = h('select', { 'aria-label': '교시' }, opt('', '— 미정 —', !s.period),
-        Array.apply(null, Array(periodsOn(s.date) || S.D.maxPeriod)).map(function (_, i) { return opt(String(i + 1), (i + 1) + '교시', String(i + 1) === String(s.period)); }));
+      var perSelect = function (date, cur) {
+        return h('select', { 'aria-label': '교시' }, opt('', '— 미정 —', !cur),
+          Array.apply(null, Array(periodsOn(date) || S.D.maxPeriod)).map(function (_, i) { return opt(String(i + 1), (i + 1) + '교시', String(i + 1) === String(cur)); }));
+      };
+      var numSelect = function (n, suffix, cur) {
+        return h('select', { 'aria-label': suffix }, Array.apply(null, Array(n)).map(function (_, i) { return opt(String(i + 1), (i + 1) + suffix, String(i + 1) === String(cur)); }));
+      };
+      var maxGrade = 3, maxCls = 10;
+      S.data.timetable.concat(S.D.sessions).forEach(function (r) { maxGrade = Math.max(maxGrade, Number(r.grade) || 0); maxCls = Math.max(maxCls, Number(r.cls) || 0); });
+      var dateIn = h('input', { type: 'date', value: s.date });
+      var per = perSelect(s.date, s.period);
+      var grade = numSelect(maxGrade, '학년', s.grade);
+      var cls = numSelect(maxCls, '반', s.cls);
       var sel = subSelect(s, function () {});
-      var subBox = h('div', { class: 'field', style: 'flex:1 1 200px' }, h('label', null, '보강 교사 (관리자)'), sel);
-      per.addEventListener('change', function () {
-        var picked = sel.value;
-        var next = subSelect(Object.assign({}, s, { period: per.value, substitute: picked }), function () {});
+      var chasi = h('input', { type: 'number', min: '1', max: '200', value: s.chasi || '' });
+      var note = h('textarea', { rows: '4', maxlength: '2000' });
+      note.value = s.note || '';
+      var perBox = h('div', { class: 'field', style: 'flex:0 0 110px' }, h('label', null, '교시'), per);
+      var subBox = h('div', { class: 'field', style: 'flex:1 1 160px' }, h('label', null, '보강 교사'), sel);
+      var refreshSub = function () {
+        var next = subSelect(Object.assign({}, s, { date: dateIn.value || s.date, period: per.value, substitute: sel.value }), function () {});
         subBox.replaceChild(next, sel);
         sel = next;
+      };
+      per.addEventListener('change', refreshSub);
+      dateIn.addEventListener('change', function () {
+        if (!dateIn.value) return;
+        var next = perSelect(dateIn.value, per.value);
+        next.addEventListener('change', refreshSub);
+        perBox.replaceChild(next, per);
+        per = next;
+        refreshSub();
       });
       var save = h('button', { class: 'btn primary' }, '저장');
       var del = h('button', { class: 'btn danger' }, '이 보강 삭제');
       body.appendChild(h('div', { class: 'card', style: 'background:#F9FAFB' }, h('div', { class: 'stack' },
-        h('div', { class: 'hstack', style: 'align-items:flex-end' }, h('div', { style: 'flex:0 0 120px' }, field('교시 (관리자)', per)), subBox),
-        h('div', { class: 'hstack' }, save, del))));
+        h('b', { style: 'font-size:14px' }, '보강 수정 (관리자)'),
+        h('div', { class: 'hstack', style: 'align-items:flex-end' }, h('div', { style: 'flex:1 1 150px' }, field('날짜', dateIn)), perBox),
+        h('div', { class: 'hstack', style: 'align-items:flex-end' }, h('div', { style: 'flex:0 0 100px' }, field('학년', grade)), h('div', { style: 'flex:0 0 100px' }, field('반', cls)), subBox),
+        h('div', { style: 'width:120px' }, field('차시', chasi)),
+        field('진행 방법', note),
+        h('div', { class: 'hstack' }, save, del),
+        h('div', { class: 'tiny muted' }, '과목은 그대로 둬요. 결근 기간 밖의 날짜로 옮기면 결근 기간이 함께 늘어나요.'))));
       save.addEventListener('click', function () {
-        run(save, function () { return api('assignSub', { id: s.id, substitute: sel.value, period: per.value }).then(refresh); }, '저장했어요.').then(function () { close(); }, function () {});
+        run(save, function () {
+          if (!dateIn.value) throw new Error('날짜를 골라 주세요.');
+          return api('assignSub', { id: s.id, date: dateIn.value, period: per.value, grade: grade.value, cls: cls.value, substitute: sel.value, chasi: chasi.value, note: note.value }).then(refresh);
+        }, '저장했어요.').then(function () { close(); }, function () {});
       });
       del.addEventListener('click', function () {
         close();
@@ -579,6 +610,16 @@
   }
 
   /* ---------- 화면: 보강 계획표 ---------- */
+  function editAbsenceNote(a) {
+    var nt = h('textarea', { rows: '4', maxlength: '1000' });
+    nt.value = a.note || '';
+    var ok = h('button', { class: 'btn primary' }, '저장');
+    var close = modal('전체 안내 수정', field('모든 보강 교사에게 보일 안내', nt), [h('button', { class: 'btn', onclick: function () { close(); } }, '취소'), ok]);
+    ok.addEventListener('click', function () {
+      run(ok, function () { return api('updateAbsence', { id: a.id, note: nt.value }).then(refresh); }, '저장했어요.').then(function () { close(); }, function () {});
+    });
+  }
+
   function planView() {
     var st = S.ui.plan;
     var abs = S.data.absences.slice().sort(function (a, b) { return a.start < b.start ? 1 : -1; });
@@ -616,7 +657,10 @@
             h('div', { class: 'stat' }, h('b', null, Object.keys(subs).length), h('span', null, '보강 교사')),
             h('div', { class: 'stat' }, h('b', { style: unassigned ? 'color:#A12B2B' : '' }, unassigned), h('span', null, '미배정')),
             h('div', { class: 'stat' }, h('b', null, ses.filter(isDone).length + '/' + ses.length), h('span', null, '자료 등록'))))),
-      a.note ? h('div', { class: 'notice warn pre' }, h('b', null, '전체 안내 · '), a.note) : null,
+      S.admin ? h('div', { class: 'notice warn pre', style: 'display:flex;gap:10px;align-items:flex-start' },
+        h('div', { style: 'flex:1' }, h('b', null, '전체 안내 · '), a.note || h('span', { class: 'muted' }, '없음')),
+        h('button', { class: 'btn small no-print', onclick: function () { editAbsenceNote(a); } }, '전체 안내 수정'))
+        : (a.note ? h('div', { class: 'notice warn pre' }, h('b', null, '전체 안내 · '), a.note) : null),
       undated.length ? h('section', { class: 'card stack' },
         h('div', { class: 'between', style: 'align-items:center' },
           h('h2', { style: 'margin:0' }, '교시 미정 보강 ', h('span', { class: 'badge bad' }, undated.length + '건')),
