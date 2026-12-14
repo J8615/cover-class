@@ -137,7 +137,8 @@
   function clsName(s) { return s.grade + '학년 ' + s.cls + '반'; }
   function clsShort(s) { return s.grade + '-' + s.cls; }
   function chasiText(s) { return s.chasi ? (s.totalChasi ? s.chasi + '/' + s.totalChasi + '차시' : s.chasi + '차시') : ''; }
-  function when(s) { return L.label(s.date) + ' ' + s.period + '교시'; }
+  function periodText(s) { return s.period ? s.period + '교시' : '교시 미정'; }
+  function when(s) { return L.label(s.date) + ' ' + periodText(s); }
   function isDone(s) { return !!(s.note || s.unit || s.mats.length); }
   function periodsOn(date) { var w = L.parse(date).getDay(); return w >= 1 && w <= 5 ? S.D.periods[w - 1] : 0; }
   function absenceLabel(a) { return a.teacher + ' · ' + L.short(a.start) + '–' + L.short(a.end) + (a.reason ? ' · ' + a.reason : ''); }
@@ -234,6 +235,7 @@
     opts = opts || {};
     var c = gcol(s.grade);
     var lines = [];
+    if (opts.showWhen) lines.push(h('span', { class: 'meta' }, h('b', null, when(s))));
     if (opts.showTeacher) lines.push(h('span', { class: 'meta' }, '결근 ' + s.teacher));
     if (opts.showSub !== false) lines.push(h('span', { class: 'meta' }, s.substitute ? '보강 ' : '', s.substitute ? h('b', null, s.substitute) : h('b', { style: 'color:#A12B2B' }, '미배정')));
     var text = s.note || s.unit;
@@ -265,12 +267,23 @@
     var body = sessionBody(s);
     var foot = null;
     if (S.admin) {
+      var per = h('select', { 'aria-label': '교시' }, opt('', '— 미정 —', !s.period),
+        Array.apply(null, Array(periodsOn(s.date) || S.D.maxPeriod)).map(function (_, i) { return opt(String(i + 1), (i + 1) + '교시', String(i + 1) === String(s.period)); }));
       var sel = subSelect(s, function () {});
-      var save = h('button', { class: 'btn primary' }, '보강 교사 저장');
+      var subBox = h('div', { class: 'field', style: 'flex:1 1 200px' }, h('label', null, '보강 교사 (관리자)'), sel);
+      per.addEventListener('change', function () {
+        var picked = sel.value;
+        var next = subSelect(Object.assign({}, s, { period: per.value, substitute: picked }), function () {});
+        subBox.replaceChild(next, sel);
+        sel = next;
+      });
+      var save = h('button', { class: 'btn primary' }, '저장');
       var del = h('button', { class: 'btn danger' }, '이 보강 삭제');
-      body.appendChild(h('div', { class: 'card', style: 'background:#F9FAFB' }, h('div', { class: 'stack' }, field('보강 교사 (관리자)', sel), h('div', { class: 'hstack' }, save, del))));
+      body.appendChild(h('div', { class: 'card', style: 'background:#F9FAFB' }, h('div', { class: 'stack' },
+        h('div', { class: 'hstack', style: 'align-items:flex-end' }, h('div', { style: 'flex:0 0 120px' }, field('교시 (관리자)', per)), subBox),
+        h('div', { class: 'hstack' }, save, del))));
       save.addEventListener('click', function () {
-        run(save, function () { return api('assignSub', { id: s.id, substitute: sel.value }).then(refresh); }, '저장했어요.').then(function () { close(); }, function () {});
+        run(save, function () { return api('assignSub', { id: s.id, substitute: sel.value, period: per.value }).then(refresh); }, '저장했어요.').then(function () { close(); }, function () {});
       });
       del.addEventListener('click', function () {
         close();
@@ -385,9 +398,10 @@
     var a = S.D.absById[s.absenceId] || {};
     return h('section', { class: 'sub-card', style: 'border-color:' + c[2] },
       h('div', { class: 'hd', style: 'background:' + c[0] + ';color:' + c[1] },
-        h('div', null, h('div', { class: 'tiny' }, s.period + '교시 · 결근 ' + s.teacher), h('div', { style: 'font-size:18px;font-weight:700' }, clsName(s) + (s.subject ? ' ' + s.subject : ''))),
+        h('div', null, h('div', { class: 'tiny' }, s.period ? periodText(s) : h('b', null, periodText(s)), ' · 결근 ' + s.teacher), h('div', { style: 'font-size:18px;font-weight:700' }, clsName(s) + (s.subject ? ' ' + s.subject : ''))),
         chasiText(s) ? h('span', { class: 'chip-n', style: 'font-size:14px;padding:3px 10px' }, chasiText(s)) : null),
       h('div', { class: 'bd' },
+        !s.period ? h('div', { class: 'notice warn small' }, '교시가 아직 정해지지 않았어요. 정해지면 이 화면에 표시돼요.') : null,
         s.unit ? h('div', { class: 'small', style: 'color:#3D4450' }, s.unit) : null,
         matList(s.mats),
         s.note ? h('div', { class: 'notice', style: 'background:#F5F6F8' }, h('b', null, '진행 방법'), h('div', { class: 'pre' }, s.note)) : null,
@@ -585,6 +599,7 @@
     var subs = {}, cls = {};
     ses.forEach(function (s) { if (s.substitute) subs[s.substitute] = 1; cls[clsShort(s)] = 1; });
     var unassigned = ses.filter(function (s) { return !s.substitute; }).length;
+    var undated = ses.filter(function (s) { return !s.period; });
     var grid = weekGrid(dates, function (d, p) {
       var here = ses.filter(function (s) { return s.date === d && String(s.period) === String(p); });
       if (!here.length) return h('div', { class: 'cell empty' });
@@ -602,6 +617,11 @@
             h('div', { class: 'stat' }, h('b', { style: unassigned ? 'color:#A12B2B' : '' }, unassigned), h('span', null, '미배정')),
             h('div', { class: 'stat' }, h('b', null, ses.filter(isDone).length + '/' + ses.length), h('span', null, '자료 등록'))))),
       a.note ? h('div', { class: 'notice warn pre' }, h('b', null, '전체 안내 · '), a.note) : null,
+      undated.length ? h('section', { class: 'card stack' },
+        h('div', { class: 'between', style: 'align-items:center' },
+          h('h2', { style: 'margin:0' }, '교시 미정 보강 ', h('span', { class: 'badge bad' }, undated.length + '건')),
+          h('span', { class: 'small muted' }, S.admin ? '눌러서 교시를 정하면 아래 표로 옮겨져요.' : '교시가 정해지면 아래 표로 옮겨져요.')),
+        h('div', { class: 'hstack', style: 'align-items:stretch' }, undated.map(function (s) { return h('div', { style: 'width:220px;display:flex' }, slot(s, { showWhen: true })); }))) : null,
       h('div', { class: 'card' },
         h('div', { class: 'between', style: 'margin-bottom:12px' }, h('h2', { style: 'margin:0' }, '요일 · 교시별 보강'),
           h('div', { class: 'hstack no-print' },
@@ -616,7 +636,7 @@
             h('b', { style: 'width:100px;color:' + c[1] }, k.split('-')[0] + '학년 ' + k.split('-')[1] + '반'),
             steps.map(function (s) {
               return h('button', { class: 'slot', style: 'width:auto;background:' + c[0] + ';color:' + c[1] + ';border-color:' + c[2], onclick: function () { openSession(s); } },
-                h('b', null, s.chasi ? s.chasi + '차시' : '차시 미정'), h('span', { class: 'meta' }, L.label(s.date) + ' ' + s.period + '교시 · ' + (s.substitute || '미배정')));
+                h('b', null, s.chasi ? s.chasi + '차시' : '차시 미정'), h('span', { class: 'meta' }, when(s) + ' · ' + (s.substitute || '미배정')));
             }));
         }))];
   }
@@ -655,7 +675,7 @@
         h('thead', null, h('tr', null, ['날짜', '교시', '학급', '결근', '보강', '차시', '내용', '자료'].map(function (x) { return h('th', null, x); }))),
         h('tbody', null, rows.map(function (s) {
           return h('tr', { class: 'click', tabindex: '0', onclick: function () { openSession(s); }, onkeydown: function (e) { if (e.key === 'Enter') openSession(s); } },
-            h('td', { style: 'white-space:nowrap' }, L.label(s.date)), h('td', null, s.period), h('td', { style: 'white-space:nowrap' }, clsShort(s) + (s.subject ? ' ' + s.subject : '')),
+            h('td', { style: 'white-space:nowrap' }, L.label(s.date)), h('td', null, s.period || '미정'), h('td', { style: 'white-space:nowrap' }, clsShort(s) + (s.subject ? ' ' + s.subject : '')),
             h('td', null, s.teacher), h('td', null, s.substitute || h('span', { class: 'badge bad' }, '미배정')), h('td', null, s.chasi || ''),
             h('td', { style: 'min-width:200px' }, s.unit || s.note), h('td', null, s.mats.length || ''));
         }))) : h('div', { class: 'muted' }, '조건에 맞는 기록이 없어요.'))];
